@@ -1,6 +1,7 @@
 -- ============================================================
--- GROWBLOX AUTO v5.0 — Kzoyz Engine Full + Draggable Logo
--- Lua 5.1 murni (no += / -=) — Xeno Ready
+-- GROWBLOX AUTO v6.0
+-- API asli Growblox (diambil dari k.lua.txt / Kzoyz x Opus)
+-- Lua 5.1 murni, tanpa += / -=. Xeno ready.
 -- ============================================================
 local Players           = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -11,11 +12,13 @@ local LocalPlayer       = Players.LocalPlayer
 local PlayerGui         = LocalPlayer:WaitForChild("PlayerGui")
 
 local G = (getgenv and getgenv()) or _G
-if G.__GrowbloxAutoV5 and G.__GrowbloxAutoV5.Destroy then pcall(G.__GrowbloxAutoV5.Destroy) end
+if G.__GrowbloxAutoV6 and G.__GrowbloxAutoV6.Destroy then pcall(G.__GrowbloxAutoV6.Destroy) end
 local Session = { Destroy = function() end }
-G.__GrowbloxAutoV5 = Session
+G.__GrowbloxAutoV6 = Session
 
--- SERVICES
+-- ============================================================
+-- MODUL GAME ASLI (sama persis k.lua.txt)
+-- ============================================================
 local Shared         = ReplicatedStorage:WaitForChild("Shared")
 local WorldRemotes   = ReplicatedStorage:WaitForChild("WorldRemotes")
 local SetTileRemote  = WorldRemotes:FindFirstChild("SetTile")
@@ -24,29 +27,44 @@ local ItemDB         = require(Shared.ItemDB)
 local InventoryModule= require(Shared.Inventory)
 local NetOk, Net     = pcall(require, Shared.Net)
 local GameGui        = PlayerGui:WaitForChild("GameGui")
+local ParticlesOk, ParticlesModule = pcall(require, GameGui:WaitForChild("Particles"))
+local MenuModOk, MenuModule = pcall(require, GameGui:WaitForChild("WorldMenu"))
+local RolesOk, RolesModule  = pcall(require, Shared:FindFirstChild("Roles"))
+local SfxOk, SfxModule      = pcall(require, Shared:FindFirstChild("Sfx"))
 
+-- ============================================================
 -- CFG
-local CFG = {
-  AutoFarm=false, AutoGems=false, AutoPut=true, AutoBreak=true,
-  PlaceMs=220, BreakMs=200, HitsOverride=0, BreakBackground=true,
+-- ============================================================
+local State = {
+  Running=false, Mode="Place + Break",
+  PlaceMs=250, BreakMs=220, AfterBreakMs=300,
+  HitsOverride=0, BreakBackground=true, MultiTarget=1,
   SelectedId=nil, Offsets={}, CalibX=0, CalibY=0,
-  AntiAfk=true, MutePunch=true, Visual=true,
-  AutoCollect=true, GemRadius=12, GemScanMs=250, Speed=100,
-  Placed=0, Broken=0, Collected=0, CollectFail=0, LastAction="-",
+  AntiAfk=true, MutePunch=true, Visual=true, LiteMode=false,
+  AutoCollect=true, CollectAround=false, CollectRadius=3,
+  CollectMode="Sentuhan", Override=nil, Quiet=false,
+  Cycles=0, Placed=0, Broken=0, Collected=0, CollectFail=0,
+  LastAction="-", SeedDrop=false, SeedDropAt=190, SeedKeep=0,
+  Dropped=0, DropPause=false,
 }
+local Misc = {Speed=100, InfJump=false, Ghost=false, UpHeld=false, DownHeld=false, CustomName=true, NameText="Growblox Auto v6"}
 
--- REFS
+-- ============================================================
+-- REFS (sama persis k.lua.txt)
+-- ============================================================
 local Refs = {
-  World=nil, Inv=nil, SetTile=nil, State=nil, Punch=nil, Menu=nil,
-  Gems=nil, Hud=nil, Trees=nil, Others=nil, Particles={}, Arm=nil
+  World=nil, Inv=nil, SetTile=nil, State=nil, Punch=nil,
+  Particles={}, Menu=nil, Gems=nil, Hud=nil, Trees=nil, Others=nil,
 }
 local Drops = { list=nil, update=nil, brokeAt={} }
+local Anim = { fn=nil, idx=nil, set=nil, swing=function() end, place=function() end }
 local DropFailUntil = {}
+local Connections = {}
 local HitCount = {}
 local PlacedAt = {}
 
 -- ============================================================
--- GETGC / REF FINDER (Kzoyz full)
+-- GETCONSTS / REF DETECTORS (persis k.lua.txt)
 -- ============================================================
 local getconsts = (debug and debug.getconstants) or getconstants
 
@@ -55,13 +73,13 @@ local function isSetTileFn(fn)
   if islclosure and not islclosure(fn) then return false end
   local ok, consts = pcall(getconsts, fn)
   if not ok or type(consts) ~= "table" then return false end
-  local s, p, f = false, false, false
+  local hasSend, hasPlaced, hasFlips = false, false, false
   for _, c in pairs(consts) do
-    if c == "tile" or c == "SetTile" then s = true
-    elseif c == "placedAt" then p = true
-    elseif c == "flips" then f = true end
+    if c == "tile" or c == "SetTile" then hasSend = true
+    elseif c == "placedAt" then hasPlaced = true
+    elseif c == "flips" then hasFlips = true end
   end
-  return s and p and f
+  return hasSend and hasPlaced and hasFlips
 end
 
 local function isPunchFn(fn)
@@ -69,12 +87,47 @@ local function isPunchFn(fn)
   if islclosure and not islclosure(fn) then return false end
   local ok, consts = pcall(getconsts, fn)
   if not ok or type(consts) ~= "table" then return false end
-  local v, m = false, false
+  local hasVend, hasMark = false, false
   for _, c in pairs(consts) do
-    if c == "Empty the Vending Machine first!" then v = true
-    elseif c == "newCrack" or c == "HarvestProvider" then m = true end
+    if c == "Empty the Vending Machine first!" then hasVend = true
+    elseif c == "newCrack" or c == "HarvestProvider" then hasMark = true end
   end
-  return v and m
+  return hasVend and hasMark
+end
+
+function Anim.isArmFn(fn)
+  if not getconsts then return false end
+  if islclosure and not islclosure(fn) then return false end
+  local ok, consts = pcall(getconsts, fn)
+  if not ok or type(consts) ~= "table" then return false end
+  local a, b, c = false, false, false
+  for _, k in pairs(consts) do
+    if k == "forearm" then a = true
+    elseif k == "heldReach" then b = true
+    elseif k == "punchReach" then c = true end
+  end
+  return a and b and c
+end
+
+function Anim.bind(fn)
+  local gu = (debug and debug.getupvalue) or getupvalue
+  local su = (debug and debug.setupvalue) or setupvalue
+  if not (gu and su) then return false end
+  local vals, last = {}, 0
+  for i = 1, 16 do
+    local ok, v = pcall(gu, fn, i)
+    if not ok then break end
+    vals[i] = v
+    if v ~= nil then last = i end
+  end
+  for i = 1, last - 1 do
+    local v = vals[i]
+    if v == nil or (type(v) == "table" and rawget(v, "t") ~= nil and rawget(v, "facing") ~= nil) then
+      Anim.fn, Anim.idx, Anim.set = fn, i, su
+      return true
+    end
+  end
+  return false
 end
 
 local function isStateHolder(v)
@@ -86,6 +139,7 @@ local function isStateHolder(v)
 end
 
 local function isGameFn(fn)
+  if fn == isSetTileFn or fn == isPunchFn then return false end
   if isexecutorclosure then
     local ok, res = pcall(isexecutorclosure, fn)
     if ok and res then return false end
@@ -97,7 +151,52 @@ local function isGameFn(fn)
   return true
 end
 
-local function getUpvalues(fn)
+function Anim.quickRefs()
+  if not getconnections then return false end
+  local queue, seen, n = {}, {}, 0
+  for _, name in ipairs({"RenderStepped","Heartbeat","Stepped"}) do
+    local okS, sig = pcall(function() return RunService[name] end)
+    if okS and sig then
+      local ok, conns = pcall(getconnections, sig)
+      if ok and type(conns) == "table" then
+        for _, c in ipairs(conns) do
+          local okf, fn = pcall(function() return c.Function end)
+          if okf and type(fn) == "function" then queue[#queue+1] = fn end
+        end
+      end
+    end
+  end
+  local i = 1
+  while i <= #queue and n < 400 and not (Refs.Inv and Refs.World) do
+    local fn = queue[i]; i = i + 1
+    if not seen[fn] then
+      seen[fn] = true; n = n + 1
+      for _, u in pairs(getUpvalues(fn)) do
+        local tu = type(u)
+        if tu == "table" then
+          if not Refs.Inv then
+            local ok, isInv = pcall(function()
+              return getmetatable(u) == InventoryModule and type(rawget(u, "slots")) == "table"
+            end)
+            if ok and isInv then Refs.Inv = u end
+          end
+          if not Refs.World then
+            local ok, isWorld = pcall(function()
+              return type(rawget(u,"fg"))=="table" and type(rawget(u,"bg"))=="table"
+                and type(rawget(u,"w"))=="number" and rawget(u,"spawn") ~= nil
+            end)
+            if ok and isWorld then Refs.World = u end
+          end
+        elseif tu == "function" and not seen[u] then
+          queue[#queue+1] = u
+        end
+      end
+    end
+  end
+  return Refs.Inv ~= nil
+end
+
+function getUpvalues(fn)
   if debug and debug.getupvalues then
     local ok, ups = pcall(debug.getupvalues, fn)
     if ok and type(ups) == "table" then return ups end
@@ -123,101 +222,53 @@ local function findRefs()
     local tv = type(v)
     if tv == "table" then
       if not Refs.World then
-        local ok, r = pcall(function()
+        local ok, isWorld = pcall(function()
           return type(rawget(v,"fg"))=="table" and type(rawget(v,"bg"))=="table"
             and type(rawget(v,"w"))=="number" and type(rawget(v,"h"))=="number"
             and rawget(v,"spawn") ~= nil
         end)
-        if ok and r then Refs.World = v end
+        if ok and isWorld then Refs.World = v end
       end
       if not Refs.Inv then
-        local ok, r = pcall(function()
+        local ok, isInv = pcall(function()
           return getmetatable(v) == InventoryModule and type(rawget(v,"slots"))=="table"
             and rawget(v,"capacity") ~= nil
         end)
-        if ok and r then Refs.Inv = v end
+        if ok and isInv then Refs.Inv = v end
       end
       if not Refs.State then
-        local ok, r = pcall(isStateHolder, v)
-        if ok and r then Refs.State = rawget(v,"state") end
+        local ok, isHolder = pcall(isStateHolder, v)
+        if ok and isHolder then Refs.State = rawget(v,"state") end
       end
       if not Refs.Menu then
-        local ok, r = pcall(function()
+        local ok, isMenu = pcall(function()
           return type(rawget(v,"openBackpack"))=="function" and type(rawget(v,"ui"))=="table"
         end)
-        if ok and r then Refs.Menu = v end
+        if ok and isMenu then Refs.Menu = v end
       end
       if not Refs.Gems then
-        local ok, r = pcall(function() return type(rawget(v,"addGems"))=="function" end)
-        if ok and r then Refs.Gems = v end
+        local ok, isG = pcall(function() return type(rawget(v,"addGems"))=="function" end)
+        if ok and isG then Refs.Gems = v end
       end
       if not Refs.Hud then
-        local ok, r = pcall(function()
+        local ok, isH = pcall(function()
           return type(rawget(v,"punchRange"))=="function" and type(rawget(v,"handPower"))=="function"
         end)
-        if ok and r then Refs.Hud = v end
+        if ok and isH then Refs.Hud = v end
       end
       if not Refs.Others then
-        local ok, r = pcall(function()
+        local ok, isO = pcall(function()
           return type(rawget(v,"list"))=="function" and type(rawget(v,"where"))=="function"
             and type(rawget(v,"playerAt"))=="function"
         end)
-        if ok and r then Refs.Others = v end
+        if ok and isO then Refs.Others = v end
       end
     elseif tv == "function" and (not Refs.SetTile or not Refs.Punch) and isGameFn(v) then
       if not Refs.SetTile and isSetTileFn(v) then Refs.SetTile = v
       elseif not Refs.Punch and isPunchFn(v) then Refs.Punch = v end
     end
-    if Refs.World and Refs.Inv and Refs.SetTile and Refs.State and Refs.Punch
-      and Refs.Menu and Refs.Gems and Refs.Hud and Refs.Others then break end
   end
   return Refs.World ~= nil
-end
-
--- FALLBACK: cari Refs lewat upvalue fungsi RunService (kalau getgc gagal)
-local function quickRefs()
-  if not getconnections then return false end
-  local queue, seen, n = {}, {}, 0
-  for _, name in ipairs({"RenderStepped","Heartbeat","Stepped"}) do
-    local okS, sig = pcall(function() return RunService[name] end)
-    if okS and sig then
-      local ok, conns = pcall(getconnections, sig)
-      if ok and type(conns) == "table" then
-        for _, c in ipairs(conns) do
-          local okf, fn = pcall(function() return c.Function end)
-          if okf and type(fn) == "function" then queue[#queue+1] = fn end
-        end
-      end
-    end
-  end
-  local i = 1
-  while i <= #queue and n < 400 do
-    local fn = queue[i]; i = i + 1
-    if not seen[fn] then
-      seen[fn] = true; n = n + 1
-      for _, u in pairs(getUpvalues(fn)) do
-        local tu = type(u)
-        if tu == "table" then
-          if not Refs.Inv then
-            local ok, r = pcall(function()
-              return getmetatable(u)==InventoryModule and type(rawget(u,"slots"))=="table"
-            end)
-            if ok and r then Refs.Inv = u end
-          end
-          if not Refs.World then
-            local ok, r = pcall(function()
-              return type(rawget(u,"fg"))=="table" and type(rawget(u,"bg"))=="table"
-                and type(rawget(u,"w"))=="number" and rawget(u,"spawn") ~= nil
-            end)
-            if ok and r then Refs.World = u end
-          end
-        elseif tu == "function" and not seen[u] then
-          queue[#queue+1] = u
-        end
-      end
-    end
-  end
-  return Refs.World ~= nil and Refs.Inv ~= nil
 end
 
 local function isDropList(t)
@@ -228,29 +279,47 @@ local function isDropList(t)
 end
 
 local function findDropRefs(deep)
-  local w = Refs.World
-  local dl = w and rawget(w, "dropList")
+  local w0 = Refs.World
+  local dl = w0 and rawget(w0, "dropList")
   if type(dl) == "function" then
-    local ok, l = pcall(dl)
-    if ok and isDropList(l) then
+    local okl, l = pcall(dl)
+    if okl and isDropList(l) then
+      if Drops.list ~= l then Drops.update = nil end
       Drops.list = l
+      if not Drops.update then Drops.findUpdate() end
       return true
     end
   end
   if Drops.list and not deep then return true end
-  local wd = w and rawget(w, "dropTaken")
+  Drops.list, Drops.update = nil, nil
+  local wd = Refs.World and rawget(Refs.World,"dropTaken")
   if type(wd) == "function" then
     for _, u in pairs(getUpvalues(wd)) do
       if not Drops.list and isDropList(u) then Drops.list = u
       elseif not Drops.update and type(u) == "function" then Drops.update = u end
     end
   end
+  local ev = WorldRemotes:FindFirstChild("DropTaken")
+  if not Drops.list and ev and getconnections then
+    local ok, conns = pcall(getconnections, ev.OnClientEvent)
+    if ok and type(conns) == "table" then
+      for _, c in ipairs(conns) do
+        local okf, fn = pcall(function() return c.Function end)
+        if okf and type(fn) == "function" then
+          for _, u in pairs(getUpvalues(fn)) do
+            if not Drops.list and isDropList(u) then Drops.list = u
+            elseif not Drops.update and type(u) == "function" then Drops.update = u end
+          end
+        end
+        if Drops.list then break end
+      end
+    end
+  end
   if not Drops.list and deep and getgc then
     for _, v in ipairs(getgc(true)) do
       if type(v) == "table" then
         local e = rawget(v, 1)
-        if type(e) == "table" and rawget(e,"uid") ~= nil and rawget(e,"frame") ~= nil
-          and rawget(e,"born") ~= nil then
+        if type(e)=="table" and rawget(e,"uid") ~= nil and rawget(e,"frame") ~= nil and rawget(e,"born") ~= nil then
           Drops.list = v; break
         end
       end
@@ -274,19 +343,17 @@ function Drops.findUpdate()
 end
 
 local function refsText()
-  return "World: " .. (Refs.World and "OK" or "NO")
-    .. " | Inv: " .. (Refs.Inv and "OK" or "NO")
-    .. " | SetTile: " .. (Refs.SetTile and "OK" or "alt")
-    .. " | State: " .. (Refs.State and "OK" or "alt")
-    .. " | Punch: " .. (Refs.Punch and "OK" or "NO")
-    .. " | Gems: " .. (Refs.Gems and "OK" or "NO")
-    .. " | Drop: " .. (Drops.list and "OK" or "NO")
-    .. " | Menu: " .. (Refs.Menu and "OK" or "NO")
-    .. " | Hud: " .. (Refs.Hud and "OK" or "NO")
+  return "World: "..(Refs.World and "OK" or "NO")
+    .." | Inv: "..(Refs.Inv and "OK" or "NO")
+    .." | SetTile: "..(Refs.SetTile and "OK" or "alt")
+    .." | State: "..(Refs.State and "OK" or "alt")
+    .." | Punch: "..(Refs.Punch and "OK" or "NO")
+    .." | Gems: "..(Refs.Gems and "OK" or "NO")
+    .." | Drop: "..(Drops.list and "OK" or "NO")
 end
 
 -- ============================================================
--- TILE & POSISI
+-- TILE & ITEM
 -- ============================================================
 local function tileAt(layer, x, y)
   local w = Refs.World
@@ -300,7 +367,7 @@ local function getPlayerTile()
     local ok, s = pcall(Refs.State)
     if ok and type(s) == "table" and type(s.x) == "number" then
       if s.active == false then return nil end
-      return math.floor(s.x) + CFG.CalibX, math.floor(s.y - 0.475) + CFG.CalibY
+      return math.floor(s.x) + State.CalibX, math.floor(s.y - 0.475) + State.CalibY
     end
   end
   return nil
@@ -308,7 +375,7 @@ end
 
 local function sortedOffsets()
   local list = {}
-  for k in pairs(CFG.Offsets) do
+  for k in pairs(State.Offsets) do
     local dx, dy = string.match(k, "^(-?%d+),(-?%d+)$")
     if dx then table.insert(list, {dx=tonumber(dx), dy=tonumber(dy)}) end
   end
@@ -319,9 +386,6 @@ local function sortedOffsets()
   return list
 end
 
--- ============================================================
--- ITEM
--- ============================================================
 local function itemName(id)
   local it = ItemDB[id]
   return (it and it.name) or ("Item #"..tostring(id))
@@ -334,7 +398,7 @@ end
 local function isPlaceable(id)
   local it = ItemDB[id]
   if not it then return false end
-  if it.kind == "tool" or it.kind == "cloth" or it.kind == "clothes" or it.kind == "consumable" then return false end
+  if it.kind=="tool" or it.kind=="cloth" or it.kind=="clothes" or it.kind=="consumable" then return false end
   if it.lock or it.area then return false end
   return true
 end
@@ -342,32 +406,31 @@ local function placeableIds()
   local ids = {}
   if Refs.Inv then
     for _, slot in ipairs(Refs.Inv.slots) do
-      if slot.id and (slot.n or 0) > 0 and isPlaceable(slot.id) then
-        ids[#ids+1] = slot.id
-      end
+      if slot.id and (slot.n or 0) > 0 and isPlaceable(slot.id) then ids[#ids+1] = slot.id end
     end
   end
   table.sort(ids)
   return ids
 end
 local function hitsNeeded(id)
-  if CFG.HitsOverride > 0 then return CFG.HitsOverride end
+  if State.HitsOverride > 0 then return State.HitsOverride end
   local it = ItemDB[id]
   if not it then return 4 end
-  return tonumber((it.kind == "seed") and 20 or it.hits) or 4
+  return tonumber((it.kind=="seed") and 20 or it.hits) or 4
 end
 local function canBreak(id)
   if id == 0 then return false end
   local it = ItemDB[id]
   if not it then return true end
   if it.lock or it.area or it.vend or it.display then return false end
-  local h = (it.kind == "seed") and 20 or it.hits
+  local h = (it.kind=="seed") and 20 or it.hits
   return h == nil or h > 0
 end
 
 local PLACE_GUARD = 0.32
 
 local function sendSetTile(layer, x, y, id)
+  if id ~= 0 and State.Visual and Anim.place then Anim.place(x, y, id) end
   if Refs.SetTile then
     local ok = pcall(Refs.SetTile, layer, x, y, id, false, false)
     if ok then return true end
@@ -393,7 +456,7 @@ local function sendHitFx(x, y)
 end
 
 local function tryPlace(x, y)
-  local sel = CFG.SelectedId
+  local sel = State.SelectedId
   if not sel then return nil end
   local fg = tileAt("fg", x, y)
   if fg == nil then return nil end
@@ -408,13 +471,13 @@ local function tryPlace(x, y)
   local key = x..","..y
   HitCount[key] = nil
   PlacedAt[key] = os.clock()
-  CFG.Placed = CFG.Placed + 1
-  CFG.LastAction = "Place "..itemName(sel).." ("..x..","..y..")"
+  State.Placed = State.Placed + 1
+  State.LastAction = "Place "..itemName(sel).." ("..x..","..y..")"
   return "place"
 end
 
 local function tryBreak(x, y, includeBg)
-  if includeBg == nil then includeBg = CFG.BreakBackground end
+  if includeBg == nil then includeBg = State.BreakBackground end
   local key = x..","..y
   local fg = tileAt("fg", x, y)
   if fg == nil then return nil end
@@ -430,55 +493,56 @@ local function tryBreak(x, y, includeBg)
     PlacedAt[key] = nil
   end
   if Refs.Punch then
-    local ok = pcall(Refs.Punch, x, y, CFG.MutePunch or nil, nil)
-    if not ok then CFG.LastAction = "Punch error"; return nil end
+    local ok = pcall(Refs.Punch, x, y, State.MutePunch or nil, nil)
+    if not ok then State.LastAction = "Punch error"; return nil end
+    if State.Visual and Anim.swing then Anim.swing(x, y, "punch") end
     if tileAt(layer, x, y) ~= id then
-      CFG.Broken = CFG.Broken + 1
-      CFG.LastAction = "Break "..itemName(id).." ("..x..","..y..")"
+      Drops.brokeAt[key] = os.clock()
+      State.Broken = State.Broken + 1
+      State.LastAction = "Break "..itemName(id).." ("..x..","..y..")"
       return "broke"
     end
-    CFG.LastAction = "Pukul "..itemName(id).." ("..x..","..y..")"
+    State.LastAction = "Pukul "..itemName(id).." ("..x..","..y..")"
     return "hit"
   end
   local hc = HitCount[key]
   if not hc or hc.id ~= id or hc.layer ~= layer then hc = {id=id, layer=layer, n=0}; HitCount[key]=hc end
   hc.n = hc.n + 1
   sendHitFx(x, y)
+  if State.Visual and Anim.swing then Anim.swing(x, y, "punch") end
   local need = hitsNeeded(id)
   if hc.n >= need then
     sendSetTile(layer, x, y, 0)
     HitCount[key] = nil
-    CFG.Broken = CFG.Broken + 1
-    CFG.LastAction = "Break "..itemName(id)
+    Drops.brokeAt[key] = os.clock()
+    State.Broken = State.Broken + 1
+    State.LastAction = "Break "..itemName(id).." ("..x..","..y..")"
     return "broke"
   end
-  CFG.LastAction = "Pukul "..itemName(id).." "..hc.n.."/"..need
+  State.LastAction = "Pukul "..itemName(id).." "..hc.n.."/"..need
   return "hit"
 end
 
 -- ============================================================
--- AUTO FARM
+-- LOOP FARM & GEMS
 -- ============================================================
 local function autoFarmTick()
   local ptx, pty = getPlayerTile()
   if not ptx then return end
   local offs = sortedOffsets()
   if #offs == 0 then return end
-  if CFG.AutoBreak then
-    for _, o in ipairs(offs) do
-      local tx, ty = ptx + o.dx, pty + o.dy
-      local fg = tileAt("fg", tx, ty)
-      if fg and fg ~= 0 and canBreak(fg) then
-        local r = tryBreak(tx, ty)
-        if r then return r end
-      end
+  for _, o in ipairs(offs) do
+    local tx, ty = ptx + o.dx, pty + o.dy
+    local fg = tileAt("fg", tx, ty)
+    if fg and fg ~= 0 and canBreak(fg) then
+      local r = tryBreak(tx, ty)
+      if r then return r end
     end
   end
-  if CFG.AutoPut and CFG.SelectedId then
+  if State.SelectedId then
     for _, o in ipairs(offs) do
       local tx, ty = ptx + o.dx, pty + o.dy
-      local fg = tileAt("fg", tx, ty)
-      if fg == 0 then
+      if tileAt("fg", tx, ty) == 0 then
         local r = tryPlace(tx, ty)
         if r then return r end
       end
@@ -486,9 +550,6 @@ local function autoFarmTick()
   end
 end
 
--- ============================================================
--- AUTO COLLECT GEMS
--- ============================================================
 local function collectGemsTick()
   local list = Drops.list
   if not list then findDropRefs(); list = Drops.list end
@@ -496,7 +557,7 @@ local function collectGemsTick()
   local ok, s = pcall(function() return Refs.State() end)
   if not (ok and type(s) == "table" and type(s.x) == "number") then return end
   local cx, cy = s.x, s.y - 0.475
-  local R = CFG.GemRadius
+  local R = 12
   local now = os.clock()
   local worldTake = Refs.World and rawget(Refs.World, "takeDrop")
   for _, d in ipairs(list) do
@@ -527,11 +588,11 @@ local function collectGemsTick()
               else
                 local i = table.find(list, d); if i then table.remove(list, i) end
               end
-              CFG.Collected = CFG.Collected + taken
-              CFG.LastAction = "Gem +"..taken
+              State.Collected = State.Collected + taken
+              State.LastAction = "Gem +"..taken
             else
               DropFailUntil[d.uid] = now + 1
-              CFG.CollectFail = CFG.CollectFail + 1
+              State.CollectFail = State.CollectFail + 1
             end
             return
           end
@@ -556,45 +617,30 @@ local function startLoop(key, cond, fn, delay)
   end)
 end
 local function startFarm()
-  startLoop("farm", function() return CFG.AutoFarm end, function()
-    if CFG.Speed ~= 100 then
+  startLoop("farm", function() return State.Running end, function()
+    if Misc.Speed ~= 100 then
       local c = LocalPlayer.Character
       local h = c and c:FindFirstChildOfClass("Humanoid")
-      if h then h.WalkSpeed = 16 * (CFG.Speed / 100) end
+      if h then h.WalkSpeed = 16*(Misc.Speed/100) end
     end
     autoFarmTick()
   end, 0.12)
 end
 local function startGems()
-  startLoop("gems", function() return CFG.AutoGems end, collectGemsTick, CFG.GemScanMs / 1000)
+  startLoop("gems", function() return State.AutoGems end, collectGemsTick, 0.25)
 end
 
 -- ============================================================
--- GUI + DRAGGABLE LOGO
+-- GUI LANGSUNG BUKA
 -- ============================================================
 local gui = Instance.new("ScreenGui")
-gui.Name = "GrowbloxAutoV5"
+gui.Name = "GrowbloxAutoV6"
 gui.ResetOnSpawn = false
 gui.Parent = PlayerGui
 
--- LOGO MELAYANG (bisa di-drag)
-local logo = Instance.new("TextButton", gui)
-logo.Size = UDim2.new(0, 52, 0, 52)
-logo.Position = UDim2.new(0, 12, 0, 80)
-logo.BackgroundColor3 = Color3.fromRGB(16, 16, 22)
-logo.Text = "G"
-logo.TextColor3 = Color3.fromRGB(80, 255, 160)
-logo.Font = Enum.Font.GothamBold
-logo.TextSize = 22
-logo.AutoButtonColor = true
-Instance.new("UICorner", logo).CornerRadius = UDim.new(0, 12)
-local lstroke = Instance.new("UIStroke", logo)
-lstroke.Color = Color3.fromRGB(60, 220, 140)
-lstroke.Thickness = 1.5
-
 local main = Instance.new("Frame", gui)
-main.Size = UDim2.new(0, 400, 0, 380)
-main.Position = UDim2.new(0.5, -200, 0.5, -190)
+main.Size = UDim2.new(0, 420, 0, 420)
+main.Position = UDim2.new(0.5, -210, 0.5, -210)
 main.BackgroundColor3 = Color3.fromRGB(16, 16, 22)
 main.BorderSizePixel = 0
 main.Active = true
@@ -603,35 +649,23 @@ local stroke = Instance.new("UIStroke", main)
 stroke.Color = Color3.fromRGB(60, 220, 140)
 stroke.Thickness = 1.5
 
--- DRAG LOGO (bisa dipindah ke mana aja)
-local logoDrag, logoDragStart, logoStartPos = false, nil, nil
-logo.InputBegan:Connect(function(i)
-  if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then
-    logoDrag = true
-    logoDragStart = i.Position
-    logoStartPos = logo.Position
-  end
-end)
-UserInputService.InputEnded:Connect(function(i)
-  if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then
-    logoDrag = false
-  end
-end)
-UserInputService.InputChanged:Connect(function(i)
-  if logoDrag and (i.UserInputType == Enum.UserInputType.MouseMovement or i.UserInputType == Enum.UserInputType.Touch) then
-    local d = i.Position - logoDragStart
-    logo.Position = UDim2.new(logoStartPos.X.Scale, logoStartPos.X.Offset + d.X,
-                              logoStartPos.Y.Scale, logoStartPos.Y.Offset + d.Y)
-  end
-end)
-
-local logoMoved = false
-logo.MouseButton1Click:Connect(function()
-  if logoMoved then logoMoved = false; return end
+local reopen = Instance.new("TextButton", gui)
+reopen.Size = UDim2.new(0, 64, 0, 26)
+reopen.Position = UDim2.new(1, -76, 0, 8)
+reopen.BackgroundColor3 = Color3.fromRGB(20, 20, 28)
+reopen.Text = "AUTO"
+reopen.TextColor3 = Color3.fromRGB(80, 255, 160)
+reopen.Font = Enum.Font.GothamBold
+reopen.TextSize = 11
+Instance.new("UICorner", reopen).CornerRadius = UDim.new(0, 6)
+local rstroke = Instance.new("UIStroke", reopen)
+rstroke.Color = Color3.fromRGB(60, 220, 140)
+rstroke.Thickness = 1
+reopen.MouseButton1Click:Connect(function()
   main.Visible = not main.Visible
+  reopen.Visible = not main.Visible
 end)
 
--- Header
 local header = Instance.new("Frame", main)
 header.Size = UDim2.new(1, 0, 0, 38)
 header.BackgroundColor3 = Color3.fromRGB(24, 24, 34)
@@ -639,7 +673,7 @@ Instance.new("UICorner", header).CornerRadius = UDim.new(0, 10)
 local htitle = Instance.new("TextLabel", header)
 htitle.Size = UDim2.new(1, -60, 1, 0); htitle.Position = UDim2.new(0, 14, 0, 0)
 htitle.BackgroundTransparency = 1
-htitle.Text = "GROWBLOX AUTO v5.0"
+htitle.Text = "GROWBLOX AUTO v6.0"
 htitle.TextColor3 = Color3.fromRGB(80, 255, 160)
 htitle.Font = Enum.Font.GothamBold; htitle.TextSize = 14
 htitle.TextXAlignment = Enum.TextXAlignment.Left
@@ -649,9 +683,11 @@ closeBtn.BackgroundColor3 = Color3.fromRGB(60, 30, 30); closeBtn.Text = "×"
 closeBtn.TextColor3 = Color3.fromRGB(255, 120, 120)
 closeBtn.Font = Enum.Font.GothamBold; closeBtn.TextSize = 18
 Instance.new("UICorner", closeBtn).CornerRadius = UDim.new(0, 6)
-closeBtn.MouseButton1Click:Connect(function() main.Visible = false end)
+closeBtn.MouseButton1Click:Connect(function()
+  main.Visible = false
+  reopen.Visible = true
+end)
 
--- Sidebar
 local sidebar = Instance.new("Frame", main)
 sidebar.Size = UDim2.new(0, 120, 1, -38); sidebar.Position = UDim2.new(0, 0, 0, 38)
 sidebar.BackgroundColor3 = Color3.fromRGB(20, 20, 28); sidebar.BorderSizePixel = 0
@@ -712,16 +748,16 @@ end
 
 -- FITUR
 local pFitur = makePage("Fitur", 8)
-addToggle(pFitur, "Auto Farm (Put+Break)", 10, function() return CFG.AutoFarm end, function()
-  CFG.AutoFarm = not CFG.AutoFarm
-  if CFG.AutoFarm then startFarm() end
+addToggle(pFitur, "Auto Farm (Put+Break)", 10, function() return State.Running end, function()
+  State.Running = not State.Running
+  if State.Running then startFarm() end
 end)
-addToggle(pFitur, "Auto Collect Gems", 50, function() return CFG.AutoGems end, function()
-  CFG.AutoGems = not CFG.AutoGems
-  if CFG.AutoGems then findDropRefs(true); Drops.findUpdate(); startGems() end
+addToggle(pFitur, "Auto Collect Gems", 50, function() return State.AutoGems end, function()
+  State.AutoGems = not State.AutoGems
+  if State.AutoGems then findDropRefs(true); Drops.findUpdate(); startGems() end
 end)
-addToggle(pFitur, "Auto Put", 90, function() return CFG.AutoPut end, function() CFG.AutoPut = not CFG.AutoPut end)
-addToggle(pFitur, "Auto Break", 130, function() return CFG.AutoBreak end, function() CFG.AutoBreak = not CFG.AutoBreak end)
+addToggle(pFitur, "Auto Put", 90, function() return State.AutoPut end, function() State.AutoPut = not State.AutoPut end)
+addToggle(pFitur, "Auto Break", 130, function() return State.AutoBreak end, function() State.AutoBreak = not State.AutoBreak end)
 addLabel(pFitur, "Pilih block di Item, tile di Grid", 172)
 
 -- ITEM
@@ -752,12 +788,12 @@ local function rebuildItemList()
   for _, id in ipairs(ids) do
     local b = Instance.new("TextButton", itemList)
     b.Size = UDim2.new(1, -4, 0, 26)
-    b.BackgroundColor3 = (CFG.SelectedId == id) and Color3.fromRGB(36, 150, 90) or Color3.fromRGB(40, 40, 52)
+    b.BackgroundColor3 = (State.SelectedId == id) and Color3.fromRGB(36, 150, 90) or Color3.fromRGB(40, 40, 52)
     b.Text = itemName(id).." ["..id.."]"
     b.TextColor3 = Color3.fromRGB(220, 220, 230)
     b.Font = Enum.Font.Gotham; b.TextSize = 11
     Instance.new("UICorner", b).CornerRadius = UDim.new(0, 6)
-    b.MouseButton1Click:Connect(function() CFG.SelectedId = id; rebuildItemList() end)
+    b.MouseButton1Click:Connect(function() State.SelectedId = id; rebuildItemList() end)
   end
 end
 refreshBtn.MouseButton1Click:Connect(rebuildItemList)
@@ -783,8 +819,8 @@ for gy = -2, 2 do
     end
     c.MouseButton1Click:Connect(function()
       if gx == 0 and gy == 0 then return end
-      CFG.Offsets[key] = not CFG.Offsets[key]
-      c.BackgroundColor3 = CFG.Offsets[key] and Color3.fromRGB(36, 150, 90) or Color3.fromRGB(40, 40, 52)
+      State.Offsets[key] = not State.Offsets[key]
+      c.BackgroundColor3 = State.Offsets[key] and Color3.fromRGB(36, 150, 90) or Color3.fromRGB(40, 40, 52)
     end)
   end
 end
@@ -800,7 +836,7 @@ clearGrid.MouseButton1Click:Connect(function()
       local gx = math.floor((c.Position.X.Offset - 6) / cellSize) - 2
       local gy = math.floor((c.Position.Y.Offset - 6) / cellSize) - 2
       if not (gx == 0 and gy == 0) then
-        CFG.Offsets[gx..","..gy] = nil
+        State.Offsets[gx..","..gy] = nil
         c.BackgroundColor3 = Color3.fromRGB(40, 40, 52)
       end
     end
@@ -823,7 +859,7 @@ connectBtn.Font = Enum.Font.GothamBold; connectBtn.TextSize = 12
 Instance.new("UICorner", connectBtn).CornerRadius = UDim.new(0, 6)
 connectBtn.MouseButton1Click:Connect(function()
   findRefs()
-  quickRefs()
+  Anim.quickRefs()
   findDropRefs(true)
   Drops.findUpdate()
   rebuildItemList()
@@ -843,32 +879,31 @@ local function updateStats()
   local run = os.clock() - T0
   local h = math.floor(run/3600); local m = math.floor((run%3600)/60); local s = math.floor(run%60)
   statLbl.Text = string.format(
-    "Waktu : %02d:%02d:%02d\nPlaced: %d\nBroken: %d\nGems  : %d\nFail  : %d\nLast  : %s\n\n%s",
-    h,m,s,CFG.Placed,CFG.Broken,CFG.Collected,CFG.CollectFail,CFG.LastAction,refsText()
+    "Waktu : %02d:%02d:%02d\nPlaced: %d\nBroken: %d\nGems  : %d\nFail  : %d\nLast  : %s",
+    h,m,s,State.Placed,State.Broken,State.Collected,State.CollectFail,State.LastAction
   )
 end
 
 -- SETELAN
 local pSet = makePage("Setelan", 188)
-addLabel(pSet, "Walkspeed: "..CFG.Speed.."%", 10)
+local spdLbl = addLabel(pSet, "Walkspeed: "..Misc.Speed.."%", 10)
 local spdBtn = Instance.new("TextButton", pSet)
 spdBtn.Size = UDim2.new(1, -20, 0, 28); spdBtn.Position = UDim2.new(0, 10, 0, 34)
 spdBtn.BackgroundColor3 = Color3.fromRGB(40, 40, 52)
 spdBtn.Text = "Speed +10 (kanan -10)"; spdBtn.TextColor3 = Color3.fromRGB(220, 220, 230)
 spdBtn.Font = Enum.Font.Gotham; spdBtn.TextSize = 11
 Instance.new("UICorner", spdBtn).CornerRadius = UDim.new(0, 6)
-local spdLbl = addLabel(pSet, "Walkspeed: "..CFG.Speed.."%", 68)
 spdBtn.MouseButton1Click:Connect(function()
-  CFG.Speed = math.clamp(CFG.Speed + 10, 50, 250)
-  spdLbl.Text = "Walkspeed: "..CFG.Speed.."%"
+  Misc.Speed = math.clamp(Misc.Speed + 10, 50, 250)
+  spdLbl.Text = "Walkspeed: "..Misc.Speed.."%"
 end)
 spdBtn.MouseButton2Click:Connect(function()
-  CFG.Speed = math.clamp(CFG.Speed - 10, 50, 250)
-  spdLbl.Text = "Walkspeed: "..CFG.Speed.."%"
+  Misc.Speed = math.clamp(Misc.Speed - 10, 50, 250)
+  spdLbl.Text = "Walkspeed: "..Misc.Speed.."%"
 end)
-addToggle(pSet, "Anti AFK", 100, function() return CFG.AntiAfk end, function() CFG.AntiAfk = not CFG.AntiAfk end)
-addToggle(pSet, "Mute Punch", 140, function() return CFG.MutePunch end, function() CFG.MutePunch = not CFG.MutePunch end)
-addToggle(pSet, "Visual", 180, function() return CFG.Visual end, function() CFG.Visual = not CFG.Visual end)
+addToggle(pSet, "Anti AFK", 100, function() return State.AntiAfk end, function() State.AntiAfk = not State.AntiAfk end)
+addToggle(pSet, "Mute Punch", 140, function() return State.MutePunch end, function() State.MutePunch = not State.MutePunch end)
+addToggle(pSet, "Visual", 180, function() return State.Visual end, function() State.Visual = not State.Visual end)
 
 pages["Fitur"].Visible = true
 
@@ -899,25 +934,26 @@ UserInputService.InputChanged:Connect(function(i)
   end
 end)
 
-if CFG.AntiAfk then
+if State.AntiAfk then
   LocalPlayer.Idled:Connect(function()
     VirtualUser:CaptureController()
     VirtualUser:ClickButton2(Vector2.new())
   end)
 end
 
+-- Auto init
 task.spawn(function()
-  task.wait(1)
+  task.wait(0.5)
   findRefs()
-  quickRefs()
+  Anim.quickRefs()
   findDropRefs(true)
   Drops.findUpdate()
   rebuildItemList()
-  refLbl.Text = refsText()
+  if refLbl then refLbl.Text = refsText() end
 end)
 
 Session.Destroy = function()
   pcall(function() gui:Destroy() end)
 end
 
-print("[GROWBLOX AUTO v5.0] loaded. Logo G bisa di-drag, klik buat buka menu.")
+print("[GROWBLOX AUTO v6.0] loaded. GUI langsung kebuka. Tombol AUTO kanan atas buat buka lagi.")
